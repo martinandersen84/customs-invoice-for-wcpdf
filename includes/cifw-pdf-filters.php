@@ -21,6 +21,43 @@ function cifw_block_my_account( $allowed, $default, $output_format, $document ) 
 }
 
 /**
+ * Hiding the My Account button is not enough: WCPDF's generate_wpo_wcpdf
+ * endpoint (admin-ajax and the pretty document link) only checks that the
+ * user may see the order, not the document type, so a customer could swap
+ * document_type=customs-invoice into the link of their own invoice. Only shop
+ * staff who can edit every requested order may get this document.
+ *
+ * WCPDF passes ( $allowed, $order_ids ) only; the document type is read from
+ * the request the same way WCPDF reads it (document_type, or the legacy
+ * template_type).
+ */
+add_filter( 'wpo_wcpdf_check_privs', 'cifw_check_privs', 10, 2 );
+function cifw_check_privs( $allowed, $order_ids = array() ) {
+	$document_type = '';
+	if ( ! empty( $_REQUEST['document_type'] ) ) {
+		$document_type = sanitize_text_field( wp_unslash( $_REQUEST['document_type'] ) );
+	} elseif ( ! empty( $_REQUEST['template_type'] ) ) {
+		$document_type = sanitize_text_field( wp_unslash( $_REQUEST['template_type'] ) );
+	}
+
+	if ( CIFW_DOCUMENT_TYPE !== $document_type ) {
+		return $allowed;
+	}
+
+	// same capability as the admin endpoints (CIFW_Admin::CAPABILITY)
+	if ( ! current_user_can( 'edit_shop_orders' ) ) {
+		return false;
+	}
+	foreach ( (array) $order_ids as $order_id ) {
+		if ( ! current_user_can( 'edit_shop_order', absint( $order_id ) ) ) {
+			return false;
+		}
+	}
+
+	return $allowed;
+}
+
+/**
  * Reuse the shop's configured invoice template: when WCPDF looks for
  * customs-invoice.php (which doesn't exist), hand it invoice.php from the
  * active template, falling back to the bundled Simple template.

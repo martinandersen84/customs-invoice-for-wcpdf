@@ -114,6 +114,9 @@ msgstr "Pedido no encontrado."
 msgid "Invalid data."
 msgstr "Datos no válidos."
 
+msgid "Amounts must be numbers equal to or greater than zero."
+msgstr "Los importes deben ser números iguales o mayores que cero."
+
 msgid "WooCommerce PDF Invoices & Packing Slips is not available."
 msgstr "WooCommerce PDF Invoices & Packing Slips no está disponible."
 

@@ -13,6 +13,9 @@ class CIFW_Admin {
 
 	const CAPABILITY = 'edit_shop_orders';
 
+	/** Order meta with the random suffix of the stored PDF filename. */
+	const FILE_TOKEN_META = '_cifw_pdf_token';
+
 	private static $instance = null;
 
 	public static function instance() {
@@ -265,7 +268,7 @@ class CIFW_Admin {
 		if ( ! $order_id || ! check_ajax_referer( 'cifw_edit_' . $order_id, 'nonce', false ) ) {
 			wp_send_json_error( array( 'message' => __( 'Invalid request (nonce).', 'customs-invoice-for-wcpdf' ) ), 403 );
 		}
-		if ( ! current_user_can( self::CAPABILITY ) ) {
+		if ( ! current_user_can( self::CAPABILITY ) || ! current_user_can( 'edit_shop_order', $order_id ) ) {
 			wp_send_json_error( array( 'message' => __( 'Insufficient permissions.', 'customs-invoice-for-wcpdf' ) ), 403 );
 		}
 
@@ -286,6 +289,12 @@ class CIFW_Admin {
 			wp_send_json_error( array( 'message' => __( 'Invalid data.', 'customs-invoice-for-wcpdf' ) ), 400 );
 		}
 
+		$proportion = cifw_sanitize_proportion( isset( $raw['proportion'] ) ? $raw['proportion'] : 100 );
+		// the typed amounts are only used in "Custom values" mode: reject a
+		// negative or non-numeric one there; in proportion mode the lines and
+		// shipping are recomputed below, so an invalid value is just dropped
+		$typed_amounts = 'custom' === $proportion;
+
 		$items       = array();
 		$valid_items = $order->get_items();
 
@@ -295,13 +304,25 @@ class CIFW_Admin {
 				if ( ! isset( $valid_items[ $item_id ] ) || ! is_array( $item ) ) {
 					continue;
 				}
+				$total = $this->sanitize_amount( isset( $item['total'] ) ? $item['total'] : '' );
+				if ( null === $total ) {
+					if ( $typed_amounts ) {
+						$this->send_invalid_amount_error();
+					}
+					$total = '';
+				}
 				$items[ $item_id ] = array(
 					'include'     => ! empty( $item['include'] ) ? 1 : 0,
 					'name'        => isset( $item['name'] ) ? sanitize_text_field( $item['name'] ) : '',
 					'description' => isset( $item['description'] ) ? sanitize_textarea_field( $item['description'] ) : '',
-					'total'       => isset( $item['total'] ) && '' !== $item['total'] ? wc_format_decimal( $item['total'], 2 ) : '',
+					'total'       => $total,
 				);
 			}
+		}
+
+		$shipping = $this->sanitize_amount( isset( $raw['shipping'] ) ? $raw['shipping'] : '' );
+		if ( null === $shipping && $typed_amounts ) {
+			$this->send_invalid_amount_error();
 		}
 
 		// only a title that differs from the default is stored, so the default
@@ -313,8 +334,8 @@ class CIFW_Admin {
 
 		$data = array(
 			'document_title' => $title,
-			'proportion'     => cifw_sanitize_proportion( isset( $raw['proportion'] ) ? $raw['proportion'] : 100 ),
-			'shipping'       => isset( $raw['shipping'] ) && '' !== $raw['shipping'] ? wc_format_decimal( $raw['shipping'], 2 ) : '0',
+			'proportion'     => $proportion,
+			'shipping'       => ( null === $shipping || '' === $shipping ) ? '0' : $shipping,
 			'items'          => $items,
 			'updated_at'     => time(),
 		);
@@ -335,6 +356,32 @@ class CIFW_Admin {
 		$order->save_meta_data();
 
 		return $data;
+	}
+
+	/**
+	 * Amount sent by the modal: '' when empty (use the order amount), the
+	 * amount with 2 decimals when it is a number >= 0, or null when it is
+	 * negative or not a number.
+	 *
+	 * @param mixed $value
+	 * @return string|null
+	 */
+	private function sanitize_amount( $value ) {
+		if ( is_string( $value ) ) {
+			$value = trim( $value );
+		}
+		if ( null === $value || '' === $value ) {
+			return '';
+		}
+		if ( ! is_numeric( $value ) || ! is_finite( (float) $value ) || (float) $value < 0 ) {
+			return null;
+		}
+		// cast first: wc_format_decimal() strips the "e" of "1e3" from strings
+		return wc_format_decimal( (float) $value, 2 );
+	}
+
+	private function send_invalid_amount_error() {
+		wp_send_json_error( array( 'message' => __( 'Amounts must be numbers equal to or greater than zero.', 'customs-invoice-for-wcpdf' ) ), 400 );
 	}
 
 	public function ajax_save() {
@@ -369,9 +416,10 @@ class CIFW_Admin {
 				wp_send_json_error( array( 'message' => __( 'PDF generation returned an empty document.', 'customs-invoice-for-wcpdf' ) ), 500 );
 			}
 
-			$filename = $document->get_filename();
-			$dir      = $this->get_storage_dir();
-			$written  = file_put_contents( trailingslashit( $dir ) . $filename, $pdf );
+			$filename    = $document->get_filename();
+			$stored_name = $this->get_stored_filename( $order, $filename );
+			$dir         = $this->get_storage_dir();
+			$written     = file_put_contents( trailingslashit( $dir ) . $stored_name, $pdf );
 
 			if ( false === $written ) {
 				wp_send_json_error( array(
@@ -380,13 +428,14 @@ class CIFW_Admin {
 				), 500 );
 			}
 
-			// the filename may change (e.g. 0.1.x "customs-invoice-…"): drop the old copy
+			// the filename may change (e.g. 0.1.x "customs-invoice-…", or a
+			// pre-0.2.2 name without the random suffix): drop the old copy
 			$previous = basename( (string) $order->get_meta( '_cifw_pdf_file' ) );
-			if ( $previous && $previous !== $filename && file_exists( trailingslashit( $dir ) . $previous ) ) {
+			if ( $previous && $previous !== $stored_name && file_exists( trailingslashit( $dir ) . $previous ) ) {
 				wp_delete_file( trailingslashit( $dir ) . $previous );
 			}
 
-			$order->update_meta_data( '_cifw_pdf_file', $filename );
+			$order->update_meta_data( '_cifw_pdf_file', $stored_name );
 			$order->update_meta_data( '_cifw_pdf_generated_at', time() );
 			$order->save_meta_data();
 
@@ -418,13 +467,15 @@ class CIFW_Admin {
 		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0;
 		$nonce    = isset( $_GET['nonce'] ) ? sanitize_text_field( wp_unslash( $_GET['nonce'] ) ) : '';
 
-		if ( ! $order_id || ! wp_verify_nonce( $nonce, 'cifw_download_' . $order_id ) || ! current_user_can( self::CAPABILITY ) ) {
+		if ( ! $order_id || ! wp_verify_nonce( $nonce, 'cifw_download_' . $order_id ) || ! current_user_can( self::CAPABILITY ) || ! current_user_can( 'edit_shop_order', $order_id ) ) {
 			wp_die( esc_html__( 'Invalid request.', 'customs-invoice-for-wcpdf' ), '', array( 'response' => 403 ) );
 		}
 
+		// _cifw_pdf_file holds the name on disk: with the random suffix since
+		// 0.2.2, without it for PDFs generated before (still served as is)
 		$order = wc_get_order( $order_id );
-		$file  = $order ? $order->get_meta( '_cifw_pdf_file' ) : '';
-		$path  = trailingslashit( $this->get_storage_dir() ) . basename( $file );
+		$file  = $order ? basename( (string) $order->get_meta( '_cifw_pdf_file' ) ) : '';
+		$path  = trailingslashit( $this->get_storage_dir() ) . $file;
 
 		if ( ! $file || ! file_exists( $path ) ) {
 			wp_die( esc_html__( 'The customs PDF does not exist. Generate it from the order.', 'customs-invoice-for-wcpdf' ), '', array( 'response' => 404 ) );
@@ -432,10 +483,42 @@ class CIFW_Admin {
 
 		nocache_headers();
 		header( 'Content-Type: application/pdf' );
-		header( 'Content-Disposition: attachment; filename="' . basename( $path ) . '"' );
+		header( 'Content-Disposition: attachment; filename="' . $this->get_download_filename( $order, $file ) . '"' );
 		header( 'Content-Length: ' . filesize( $path ) );
 		readfile( $path );
 		exit;
+	}
+
+	/**
+	 * Name of the PDF on disk: the download name plus a random suffix kept in
+	 * the order meta, so the files cannot be guessed if the folder's
+	 * .htaccess is not honoured. The suffix is created once per order and
+	 * reused, so regenerating overwrites the same file. Saved with the rest
+	 * of the order meta by the caller.
+	 */
+	private function get_stored_filename( $order, $filename ) {
+		$token = (string) $order->get_meta( self::FILE_TOKEN_META );
+		if ( ! preg_match( '/^[a-f0-9]{32}$/', $token ) ) {
+			$token = bin2hex( random_bytes( 16 ) );
+			$order->update_meta_data( self::FILE_TOKEN_META, $token );
+		}
+
+		$extension = pathinfo( $filename, PATHINFO_EXTENSION );
+		$name      = '' !== $extension ? substr( $filename, 0, -strlen( $extension ) - 1 ) : $filename;
+
+		return $name . '-' . $token . ( '' !== $extension ? '.' . $extension : '' );
+	}
+
+	/**
+	 * Name offered to the browser: the stored name without the random suffix.
+	 * Files generated before 0.2.2 have no suffix and keep their name.
+	 */
+	private function get_download_filename( $order, $stored_name ) {
+		$token = (string) $order->get_meta( self::FILE_TOKEN_META );
+		if ( '' !== $token ) {
+			$stored_name = str_replace( '-' . $token, '', $stored_name );
+		}
+		return $stored_name;
 	}
 
 	/**

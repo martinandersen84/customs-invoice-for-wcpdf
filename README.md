@@ -3,7 +3,7 @@
 Generates a parallel, customizable **customs invoice** alongside [WooCommerce PDF Invoices & Packing Slips](https://wordpress.org/plugins/woocommerce-pdf-invoices-packing-slips/) (WP Overnight). Customs authorities increasingly require a description and list of materials for every product; this plugin lets you edit the product titles, descriptions and amounts of a per-order customs document **without ever touching the real invoice**.
 
 - **Slug:** `customs-invoice-for-wcpdf`
-- **Version:** 0.2.1
+- **Version:** 0.2.2
 - **Author:** IDEAA Lab
 - **Requires:** WordPress 6.0+, PHP 8.0+, WooCommerce, WooCommerce PDF Invoices & Packing Slips 4.0+ (free or Pro)
 - **Text domain:** `customs-invoice-for-wcpdf` (English source, Spanish `es_ES` translation bundled)
@@ -26,7 +26,7 @@ Generates a parallel, customizable **customs invoice** alongside [WooCommerce PD
 
 ## Installation
 
-1. Download the latest `customs-invoice-for-wcpdf-vX.Y.Z.zip` from the [Releases page](https://github.com/ideaalab/customs-invoice-for-wcpdf/releases) and install it via **Plugins → Add New → Upload Plugin** (or clone this repository into `wp-content/plugins/customs-invoice-for-wcpdf`).
+1. Download the latest `customs-invoice-for-wcpdf-vX.Y.Z.zip` from the [Releases page](https://github.com/martinandersen84/customs-invoice-for-wcpdf/releases) and install it via **Plugins → Add New → Upload Plugin** (or clone this repository into `wp-content/plugins/customs-invoice-for-wcpdf`).
 2. Activate **Customs Invoice for WCPDF**.
 3. Make sure **WooCommerce PDF Invoices & Packing Slips** (4.0 or higher) is active — the plugin shows an admin notice if it isn't.
 
@@ -69,6 +69,13 @@ The default document title printed on the PDF (*Invoice*) and the filename prefi
 Updates are delivered from this GitHub repository via the bundled [plugin-update-checker](https://github.com/YahnisElsts/plugin-update-checker); they appear in the regular WordPress updates screen. To ship a new version: bump the `Version:` header, commit, and push a `v*` tag — the release workflow builds the ZIP automatically.
 
 ## Changelog
+
+### 0.2.2
+- Security: customers can no longer download the customs invoice of their own order by changing `document_type` in the link of their regular invoice (WCPDF's `generate_wpo_wcpdf` endpoint does not check whether the document is allowed). Only users who can edit the order (`edit_shop_orders` and `edit_shop_order` for that order) get it.
+- Security: the save, generate, reset and download endpoints also check `edit_shop_order` for the requested order.
+- In *Custom values* mode, negative or non-numeric amounts are rejected by the server.
+- Generated PDFs are stored with a random suffix kept in the order meta (`invoice-<number>-<random>.pdf`), so their names cannot be guessed; the download keeps the clean name. PDFs generated before keep working and are replaced on the next generation.
+- Updates now come from `github.com/martinandersen84/customs-invoice-for-wcpdf`.
 
 ### 0.2.1
 - Compatible with WooCommerce PDF Invoices & Packing Slips 6.0. Version 6.0 added return types to its document classes, and the customs invoice document did not declare them, which caused a fatal error and blocked the 6.0 update. The document now declares the same types. Still works with 5.x.
